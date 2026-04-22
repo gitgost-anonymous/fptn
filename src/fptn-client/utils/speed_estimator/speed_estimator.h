@@ -16,6 +16,17 @@ Distributed under the MIT License (https://opensource.org/licenses/MIT)
 
 namespace fptn::utils::speed_estimator {
 
+struct ServerSpeedResult {
+    ServerInfo server;
+    std::uint64_t time_ms;
+    bool reachable;
+};
+
+std::vector<ServerSpeedResult> GetAllServersSpeed(const std::string& sni,
+    const std::vector<ServerInfo>& servers,
+    fptn::protocol::https::CensorshipStrategy censorship_strategy,
+    int timeout_sec);
+
 std::uint64_t GetDownloadTimeMs(const ServerInfo& server,
     const std::string& sni,
     int timeout,
