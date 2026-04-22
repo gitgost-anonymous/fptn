@@ -587,44 +587,58 @@ void WebsocketClient::StartWatchdog() {
 
 std::vector<std::uint8_t> WebsocketClient::GenerateHandshakePacket() const {
   auto builder = camouflage::tls::Builder::Create();
+
+  std::string browser_name;
+
   switch (censorship_strategy_) {
     case CensorshipStrategy::kSniRealityModeChrome146:
+      browser_name = "Chrome 146";
       builder.GoogleChrome(
           camouflage::tls::google_chrome::Version::kV_146_0_7680_178);
       break;
 
     case CensorshipStrategy::kSniRealityModeFirefox149:
+      browser_name = "Firefox 149";
       builder.Firefox(camouflage::tls::firefox::Version::kV_149_0);
       break;
 
     case CensorshipStrategy::kSniRealityModeYandex26:
+      browser_name = "Yandex 26";
       builder.YandexBrowser(
           camouflage::tls::yandex_browser::Version::kV_26_3_0_2182);
       break;
 
     case CensorshipStrategy::kSniRealityModeYandex25:
+      browser_name = "Yandex 25";
       builder.YandexBrowser(
           camouflage::tls::yandex_browser::Version::kV_25_2_0_2118);
       break;
 
     default:
+      SPDLOG_DEBUG("Using fallback handshake generator for SNI: {}", sni_);
       return utils::GenerateDecoyTlsHandshake(sni_);
   }
 
+  SPDLOG_INFO("Generating {} handshake for SNI: {}", browser_name, sni_);
+
   const auto session_id = utils::GenerateDecoyTlsSessionId();
-  if (session_id.has_value()) {
-    const auto handshake =
-        builder.SetSNI(sni_).SetSessionId(session_id.value()).Generate();
-    if (handshake.has_value()) {
-      SPDLOG_INFO("Generated {} handshake for SNI: {}, size: {} bytes",
-          static_cast<int>(censorship_strategy_), sni_,
-          handshake->handshake_packet.size());
-      return handshake->handshake_packet;
-    }
+  if (!session_id.has_value()) {
+    SPDLOG_WARN("Session ID generation failed for {} handshake, using fallback",
+        browser_name);
+    return utils::GenerateDecoyTlsHandshake(sni_);
   }
-  SPDLOG_WARN(
-      "Failed to generate custom handshake, using fallback for SNI: {}", sni_);
-  return utils::GenerateDecoyTlsHandshake(sni_);
+
+  const auto handshake =
+      builder.SetSNI(sni_).SetSessionId(session_id.value()).Generate();
+  if (!handshake.has_value()) {
+    SPDLOG_WARN("{} handshake generation failed for SNI: {}, using fallback",
+        browser_name, sni_);
+    return utils::GenerateDecoyTlsHandshake(sni_);
+  }
+
+  SPDLOG_INFO("{} handshake generated: SNI={}, size={} bytes", browser_name,
+      sni_, handshake->handshake_packet.size());
+  return handshake->handshake_packet;
 }
 
 }  // namespace fptn::protocol::https

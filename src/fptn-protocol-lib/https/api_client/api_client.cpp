@@ -920,7 +920,7 @@ std::vector<std::uint8_t> ApiClient::GenerateHandshakePacket() const {
       return utils::GenerateDecoyTlsHandshake(sni_);
   }
 
-  SPDLOG_DEBUG("Generating {} handshake for SNI: {}", browser_name, sni_);
+  SPDLOG_INFO("Generating {} handshake for SNI: {}", browser_name, sni_);
 
   const auto session_id = utils::GenerateDecoyTlsSessionId();
   if (!session_id.has_value()) {
