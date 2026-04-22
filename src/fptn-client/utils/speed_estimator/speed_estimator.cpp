@@ -28,6 +28,69 @@ constexpr std::uint64_t kMaxTimeout = UINT64_MAX;
 
 namespace fptn::utils::speed_estimator {
 
+std::vector<ServerSpeedResult> GetAllServersSpeed(const std::string& sni,
+    const std::vector<ServerInfo>& servers,
+    fptn::protocol::https::CensorshipStrategy censorship_strategy,
+    int timeout_sec) {
+    
+    if (servers.empty()) {
+        return {};
+    }
+    
+    // Create promises and futures for ALL servers
+    std::vector<std::promise<ServerSpeedResult>> promises(servers.size());
+    std::vector<std::future<ServerSpeedResult>> futures;
+    futures.reserve(servers.size());
+    
+    for (auto& promise : promises) {
+        futures.push_back(promise.get_future());
+    }
+    
+    // Launch all requests in parallel
+    for (std::size_t i = 0; i < servers.size(); ++i) {
+        std::thread([&promise = promises[i], server = servers[i], sni,
+                        timeout_sec, censorship_strategy]() {
+            ServerSpeedResult result;
+            result.server = server;
+            
+            try {
+                result.time_ms = GetDownloadTimeMs(server, sni, timeout_sec,
+                    server.md5_fingerprint, censorship_strategy);
+                result.reachable = (result.time_ms < kMaxTimeout);
+            } catch (const std::exception& e) {
+                SPDLOG_WARN("Error testing server {}: {}", server.name, e.what());
+                result.time_ms = kMaxTimeout;
+                result.reachable = false;
+            } catch (...) {
+                result.time_ms = kMaxTimeout;
+                result.reachable = false;
+            }
+            
+            promise.set_value(result);
+        }).detach();
+    }
+    
+    // Wait for all futures with a reasonable deadline
+    const auto deadline = std::chrono::steady_clock::now() + 
+                          std::chrono::seconds(timeout_sec + 2);
+    
+    std::vector<ServerSpeedResult> results;
+    results.reserve(futures.size());
+    
+    for (auto& future : futures) {
+        if (future.wait_until(deadline) == std::future_status::ready) {
+            results.push_back(future.get());
+        } else {
+            // Timeout for this server
+            const auto& server = servers[results.size()];
+            results.push_back({.server = server, .time_ms = kMaxTimeout, .reachable = false});
+        }
+    }
+    
+    return results;
+}
+
+
 std::uint64_t GetDownloadTimeMs(const ServerInfo& server,
     const std::string& sni,
     int timeout,
