@@ -4,6 +4,11 @@ Copyright (c) 2024-2025 Stas Skokov
 Distributed under the MIT License (https://opensource.org/licenses/MIT)
 =============================================================================*/
 
+#include <algorithm>  // for std::ranges::sort
+#include <ranges>     // for ranges functionality
+#include <tuple>      // for std::tuple
+		      //
+
 #include <iostream>
 
 #if defined(__linux__) || defined(__APPLE__)
@@ -15,6 +20,8 @@ Distributed under the MIT License (https://opensource.org/licenses/MIT)
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <absl/strings/match.h>
 
 #include <argparse/argparse.hpp>
 #include <fmt/format.h>  // NOLINT(build/include_order)
@@ -62,8 +69,24 @@ int main(int argc, char* argv[]) {
         .default_value("")
         .help("Your default gateway IPv6 address");
     args.add_argument("--preferred-server")
-        .default_value("")
-        .help("Preferred server name (case-insensitive)");
+        .default_value(std::string(""))
+        .help("Preferred server name(s). Can be a single server or comma-separated list.\n"
+              "Examples:\n"
+              "  --preferred-server Germany-Premium\n"
+              "  --preferred-server Germany-Premium,RUSSIA-PREMIUM-2,USA-3\n"
+              "  Empty (default) - automatically select fastest server");
+    args.add_argument("--preferred-server-mode")
+        .default_value("best")
+        .help("Mode for selecting server when multiple preferred servers are specified:\n"
+              "  best   - Select the fastest server from the list\n"
+              "  random - Select a random server from the list\n"
+              "Note: This option only applies when multiple servers are provided in --preferred-server")
+        .action([](const std::string& v) {
+            if (v != "best" && v != "random") {
+                throw std::runtime_error(fmt::format("Invalid preferred-server-mode '{}'. Choose from: best, random", v));
+            }
+            return v;
+        });    
     args.add_argument("--tun-interface-name")
         .default_value("tun0")
         .help("Network interface name");
@@ -172,6 +195,11 @@ int main(int argc, char* argv[]) {
             "  If --tunnel-mode=exclude: VPN skips these sites\n"
             "  If --tunnel-mode=include: VPN only for these sites\n"
             "Format: domain:com,domain:another.com,domain:sub.domainname.com");
+    args.add_argument("--check-servers")
+    .help("Check speed of all available servers and exit without starting VPN")
+    .default_value(false)
+    .implicit_value(true);
+
     // parse cmd arguments
     try {
       args.parse_args(argc, argv);
@@ -200,8 +228,6 @@ int main(int argc, char* argv[]) {
     const auto param_gateway_ipv6 = args.get<std::string>("--gateway-ipv6");
     const auto gateway_ipv6 =
         fptn::common::network::IPv6Address::Create(param_gateway_ipv6);
-
-    const auto preferred_server = args.get<std::string>("--preferred-server");
 
     const auto tun_interface_name =
         args.get<std::string>("--tun-interface-name");
@@ -285,28 +311,252 @@ int main(int argc, char* argv[]) {
     const std::vector<std::string> blacklist_domains =
         fptn::common::utils::SplitCommaSeparated(blacklist_domains_str);
 
-    /* check config */
-    const auto access_token = args.get<std::string>("--access-token");
-    fptn::config::ConfigFile config(access_token, sni, censorship_strategy);
-    fptn::utils::speed_estimator::ServerInfo selected_server;
-    try {
-      config.Parse();
-      if (!preferred_server.empty()) {
-        auto server_opt = config.GetServer(preferred_server);
-        if (server_opt.has_value()) {
-          selected_server = std::move(*server_opt);
-        } else {
-          SPDLOG_WARN("Server '{}' does not exist! Check your token!",
-              preferred_server);
-          selected_server = config.FindFastestServer(15);
-        }
-      } else {
-        selected_server = config.FindFastestServer(15);
-      }
-    } catch (const std::runtime_error& err) {
-      SPDLOG_ERROR("Config error: {}", err.what());
-      return EXIT_FAILURE;
+   /* check config */
+const auto access_token = args.get<std::string>("--access-token");
+fptn::config::ConfigFile config(access_token, sni, censorship_strategy);
+fptn::utils::speed_estimator::ServerInfo selected_server;
+
+try {
+    config.Parse();
+
+    const bool check_servers_only = args.get<bool>("--check-servers");
+
+if (check_servers_only) {
+    SPDLOG_INFO("Checking speed of all available servers in parallel...");
+    SPDLOG_INFO("This may take up to {} seconds...", 15);
+    
+    const auto& all_servers = config.GetServers();
+    
+    if (all_servers.empty()) {
+        SPDLOG_ERROR("No servers found in configuration!");
+        return EXIT_FAILURE;
     }
+    
+    // Use parallel speed test for ALL servers
+    auto all_results = fptn::utils::speed_estimator::GetAllServersSpeed(
+        sni, all_servers, censorship_strategy, 15);
+    
+    // Sort results (fastest first)
+    std::ranges::sort(all_results,
+        [](const auto& a, const auto& b) {
+            if (a.reachable != b.reachable) {
+                return a.reachable > b.reachable;
+            }
+            return a.time_ms < b.time_ms;
+        });
+    
+    std::vector<decltype(all_results)::value_type> regular_results;
+	std::vector<decltype(all_results)::value_type> premium_results;
+	std::vector<decltype(all_results)::value_type> premium_russia_results;
+
+	for (const auto& result : all_results) {
+	    std::string lower_name = fptn::common::utils::ToLowerCase(result.server.name);
+	    
+	    // Check for Russia Premium first
+	    if (lower_name.starts_with("russia-premium-")) {
+		premium_russia_results.push_back(result);
+	    }
+	    // Check for other Premium servers (contains "-premium" but not Russia)
+	    else if (absl::StrContains(lower_name, "-premium")) {	
+	        premium_results.push_back(result);
+	    }
+	    // Regular servers
+	    else {
+		regular_results.push_back(result);
+	    }
+	}
+
+	    // Print regular servers table
+    
+	// Print Regular servers table
+if (!regular_results.empty()) {
+    fmt::print("\n");
+    fmt::print("╔════╤════════════════════════════════╤════════════════════════════════╤══════════════╗\n");
+    fmt::print("║ {:^71} \n", "STANDARD SERVERS");
+    fmt::print("╠════╪════════════════════════════════╪════════════════════════════════╪══════════════╣\n");
+    fmt::print("║ #  │ Server Name                    │ Host                           │ Response (ms)║\n");
+    fmt::print("╠════╪════════════════════════════════╪════════════════════════════════╪══════════════╣\n");
+    
+    int rank = 1;
+    for (const auto& result : regular_results) {
+        std::string time_str;
+        if (!result.reachable) {
+            time_str = "✗ Timeout";
+        } else if (result.time_ms == 0) {
+            time_str = "✓ <1 ms";
+        } else {
+            time_str = fmt::format("✓ {} ms", result.time_ms);
+        }
+        
+        fmt::print("║ {:<2} │ {:<30} │ {:<30} │ {:<12} ║\n",
+            rank,
+            result.server.name.length() > 30 ? result.server.name.substr(0, 27) + "..." : result.server.name,
+            result.server.host.length() > 30 ? result.server.host.substr(0, 27) + "..." : result.server.host,
+            time_str
+        );
+        rank++;
+    }
+    fmt::print("╚════╧════════════════════════════════╧════════════════════════════════╧══════════════╝\n");
+}
+
+// Print Premium servers table (non-Russia)
+if (!premium_results.empty()) {
+    fmt::print("\n");
+    fmt::print("╔════╤════════════════════════════════╤════════════════════════════════╤══════════════╗\n");
+    fmt::print("║ {:^71} \n", "⭐ PREMIUM SERVERS");
+    fmt::print("╠════╪════════════════════════════════╪════════════════════════════════╪══════════════╣\n");
+    fmt::print("║ #  │ Server Name                    │ Host                       │ Response (ms)║\n");
+    fmt::print("╠════╪════════════════════════════════╪════════════════════════════════╪══════════════╣\n");
+    
+    int rank = 1;
+    for (const auto& result : premium_results) {
+        std::string time_str;
+        if (!result.reachable) {
+            time_str = "✗ Timeout";
+        } else if (result.time_ms == 0) {
+            time_str = "✓ <1 ms";
+        } else {
+            time_str = fmt::format("✓ {} ms", result.time_ms);
+        }
+        
+        fmt::print("║ {:<2} │ {:<30} │ {:<30} │ {:<12} ║\n",
+            rank,
+            result.server.name.length() > 30 ? result.server.name.substr(0, 27) + "..." : result.server.name,
+            result.server.host.length() > 30 ? result.server.host.substr(0, 27) + "..." : result.server.host,
+            time_str
+        );       
+	rank++;
+    }
+    fmt::print("╚════╧════════════════════════════════╧════════════════════════════════╧══════════════╝\n");
+}
+
+// Print Russia Premium servers table
+if (!premium_russia_results.empty()) {
+    fmt::print("\n");
+    fmt::print("╔════╤════════════════════════════════╤════════════════════════════════╤══════════════╗\n");
+    fmt::print("║ {:^71} \n", "🇷🇺 RUSSIA PREMIUM SERVERS");
+    fmt::print("╠════╪════════════════════════════════╪════════════════════════════════╪══════════════╣\n");
+    fmt::print("║ #  │ Server Name                    │ Host                           │ Response (ms)║\n");
+    fmt::print("╠════╪════════════════════════════════╪════════════════════════════════╪══════════════╣\n");
+    
+    int rank = 1;
+    for (const auto& result : premium_russia_results) {
+        std::string time_str;
+        if (!result.reachable) {
+            time_str = "✗ Timeout";
+        } else if (result.time_ms == 0) {
+            time_str = "✓ <1 ms";
+        } else {
+            time_str = fmt::format("✓ {} ms", result.time_ms);
+        }
+        
+        fmt::print("║ {:<2} │ {:<30} │ {:<30} │ {:<12} ║\n",
+            rank,
+            result.server.name.length() > 30 ? result.server.name.substr(0, 27) + "..." : result.server.name,
+            result.server.host.length() > 30 ? result.server.host.substr(0, 27) + "..." : result.server.host,
+            time_str
+        );
+        rank++;
+    }
+    fmt::print("╚════╧════════════════════════════════╧════════════════════════════════╧══════════════╝\n");
+}
+	
+return EXIT_SUCCESS;
+}
+
+
+    const auto preferred_server_str = args.get<std::string>("--preferred-server");
+    const auto preferred_mode = args.get<std::string>("--preferred-server-mode");
+    
+    // Parse comma-separated preferred servers
+    std::vector<std::string> preferred_servers_list;
+    if (!preferred_server_str.empty()) {
+        preferred_servers_list = fptn::common::utils::SplitCommaSeparated(preferred_server_str);
+        // Trim whitespace from each server name
+        for (auto& server : preferred_servers_list) {
+            server = fptn::common::utils::Trim(server);
+        }
+    }
+    
+    // Case 1: No preferred servers - auto select fastest
+    if (preferred_servers_list.empty()) {
+        SPDLOG_INFO("No preferred server specified. Finding fastest server...");
+        selected_server = config.FindFastestServer(15);
+    }
+    // Case 2: Single preferred server - use it directly
+    else if (preferred_servers_list.size() == 1) {
+        const auto& server_name = preferred_servers_list[0];
+        auto server_opt = config.GetServer(server_name);
+        if (server_opt.has_value()) {
+            selected_server = std::move(*server_opt);
+            SPDLOG_INFO("Using preferred server: {}", selected_server.name);
+        } else {
+            SPDLOG_WARN("Server '{}' does not exist! Check your token! Falling back to fastest server...", server_name);
+            selected_server = config.FindFastestServer(15);
+        }
+    }
+    // Case 3: Multiple preferred servers - use mode (best/random)
+    else {
+        SPDLOG_INFO("Multiple preferred servers specified ({} servers). Mode: {}", 
+                    preferred_servers_list.size(), preferred_mode);
+        
+        // Get server objects for all preferred names
+        std::vector<fptn::utils::speed_estimator::ServerInfo> valid_servers;
+        std::vector<std::string> not_found;
+        
+        for (const auto& server_name : preferred_servers_list) {
+            auto server_opt = config.GetServer(server_name);
+            if (server_opt.has_value()) {
+                valid_servers.push_back(std::move(*server_opt));
+            } else {
+                not_found.push_back(server_name);
+            }
+        }
+        
+        if (!not_found.empty()) {
+            SPDLOG_WARN("Server(s) not found: {}", fmt::join(not_found, ", "));
+        }
+        
+        if (valid_servers.empty()) {
+            SPDLOG_WARN("No valid preferred servers found. Falling back to fastest server...");
+            selected_server = config.FindFastestServer(15);
+        } else if (preferred_mode == "random") {
+            // Random selection
+            std::random_device rd;
+            std::mt19937 gen(rd());
+            std::uniform_int_distribution<> dis(0, valid_servers.size() - 1);
+            selected_server = valid_servers[dis(gen)];
+            SPDLOG_INFO("Randomly selected server from preferred list: {}", selected_server.name);
+        
+    } else { // "best" mode
+    // Test all preferred servers and pick the fastest
+    SPDLOG_INFO("Testing all preferred servers to find the fastest...");
+    auto results = fptn::utils::speed_estimator::GetAllServersSpeed(
+        sni, valid_servers, censorship_strategy, 15);
+    
+    // Find reachable server with minimum time
+    auto fastest_it = std::ranges::find_if(results, [](const auto& r) { 
+        return r.reachable; 
+    });
+    
+    if (fastest_it != results.end()) {
+        selected_server = fastest_it->server;
+        SPDLOG_INFO("Selected fastest preferred server: {} ({} ms)", 
+            selected_server.name, fastest_it->time_ms);
+    } else {
+        SPDLOG_WARN("No reachable servers in preferred list. Falling back to fastest server...");
+        selected_server = config.FindFastestServer(15);
+    }
+}
+
+}
+    
+} catch (const std::runtime_error& err) {
+    SPDLOG_ERROR("Config error: {}", err.what());
+    return EXIT_FAILURE;
+}    
+
+
     const auto server_ip = fptn::routing::ResolveDomain(selected_server.host);
     if (server_ip.IsEmpty()) {
       SPDLOG_ERROR("DNS resolve error: {}", selected_server.host);
@@ -341,10 +591,10 @@ int main(int argc, char* argv[]) {
         split_domains_str, blacklist_domains_str);
 
     /* auth & dns */
-    auto http_client = std::make_unique<fptn::vpn::http::Client>(server_ip,
-        selected_server.port, tun_interface_address_ipv4,
-        tun_interface_address_ipv6, sni, selected_server.md5_fingerprint,
-        censorship_strategy);
+auto http_client = std::make_unique<fptn::vpn::http::Client>(server_ip,
+    selected_server.port, tun_interface_address_ipv4,
+    tun_interface_address_ipv6, sni, selected_server.md5_fingerprint,
+    censorship_strategy);
     const bool status =
         http_client->Login(config.GetUsername(), config.GetPassword());
     if (!status) {
@@ -361,12 +611,12 @@ int main(int argc, char* argv[]) {
     auto virtual_network_interface =
         std::make_unique<fptn::common::network::TunInterface>(
             fptn::common::network::TunInterface::Config{
-                tun_interface_name, tun_interface_address_ipv4,
-                30,  // IPv4 netmask
-                tun_interface_address_ipv6,
-                126  // IPv6 netmask
+                .name = tun_interface_name,
+                .ipv4_addr = tun_interface_address_ipv4,
+                .ipv4_netmask = 30,
+                .ipv6_addr = tun_interface_address_ipv6,
+                .ipv6_netmask = 126
             });
-
     /* route manager */
     auto route_manager = std::make_shared<fptn::routing::RouteManager>(
         out_network_interface_name, tun_interface_name, server_ip,
@@ -395,7 +645,8 @@ int main(int argc, char* argv[]) {
       client_plugins.push_back(std::move(split_tunnel_plugin));
     }
 
-    /* vpn client */
+
+   /* vpn client */
     fptn::vpn::VpnClient vpn_client(std::move(http_client),
         std::move(virtual_network_interface), dnsServerIPv4, dnsServerIPv6,
         std::move(client_plugins));
