@@ -12,25 +12,10 @@ services:
       - ./configs/grafana/dashboards:/etc/grafana/provisioning/dashboards
       - ./configs/grafana/datasources:/etc/grafana/provisioning/datasources
 
-  fptn-nginx-prometheus-proxy:
-    image: nginx:1.27.2-alpine
-    restart: unless-stopped
-    volumes:
-      - ./configs/nginx/nginx.conf.template:/etc/nginx/nginx.conf.template
-    environment:
-      - FPTN_HOST_PORT=${FPTN_HOST_PORT}
-    entrypoint:
-      - sh
-      - -c
-      - |
-        sed -e "s|FPTN_HOST_PORT|${FPTN_HOST_PORT}|g" /etc/nginx/nginx.conf.template > /etc/nginx/conf.d/default.conf
-        exec nginx -g 'daemon off;'
-
   fptn-prometheus:
     image: prom/prometheus:v2.54.1
     restart: unless-stopped
     environment:
-      - FPTN_HOST_PORT=${FPTN_HOST_PORT}
       - PROMETHEUS_SECRET_ACCESS_KEY=${PROMETHEUS_SECRET_ACCESS_KEY}
     entrypoint:
       - sh
@@ -49,3 +34,11 @@ services:
     pid: host
     volumes:
       - /:/host:ro,rslave
+
+  fptn-proxy-server:
+    image: fptnvpn/fptn-proxy-server
+    restart: unless-stopped
+    environment:
+      - FPTN_HOST=${FPTN_HOST}
+      - FPTN_PORT=${FPTN_PORT}
+    command: /usr/bin/fptn-proxy --target-host "${FPTN_HOST}" --target-port "${FPTN_PORT}" --listen-port 80
