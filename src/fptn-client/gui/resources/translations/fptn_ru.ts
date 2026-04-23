@@ -31,17 +31,17 @@
 
         <message>
             <source>Upload speed</source>
-            <translation>Скорость загрузки</translation>
+            <translation>Скорость выгрузки</translation>
         </message>
         <message>
             <source>Download speed</source>
-            <translation>Скорость скачивания</translation>
+            <translation>Скорость зарузки</translation>
         </message>
         
 
         <message>
-            <source>Unable to find the default gateway IP address. Please specify the gateway address in the FPTN settings using your router's IP address, and ensure that an active internet interface (adapter) is selected. If the error persists, please contact the developer via Telegram @fptn_chat.</source>
-            <translation>Не удалось найти IP-адрес шлюза по умолчанию. Пожалуйста, укажите адрес шлюза в настройках FPTN, используя IP-адрес вашего роутера, и убедитесь, что выбран активный интернет-интерфейс (адаптер). Если ошибка повторяется, обратитесь к разработчику через Telegram @fptn_chat</translation>
+            <source>Unable to find the default gateway IP address. Please check your connection and make sure no other VPN is active. If the error persists, specify the gateway address in the FPTN settings using your router's IP address, and ensure that an active internet interface (adapter) is selected. If the issue remains unresolved, please contact the developer via Telegram @fptn_chat.</source>
+            <translation>Не удалось найти IP-адрес по умолчанию для шлюза. Пожалуйста, проверьте ваше соединение и убедитесь, что у вас не активен другой VPN. Если ошибка сохраняется, укажите адрес шлюза в настройках FPTN, используя IP-адрес вашего маршрутизатора, и убедитесь, что выбран активный интернет-интерфейс (адаптер). Если проблема не устранена, обратитесь к разработчику через Telegram @fptn_chat.</translation>
         </message>
         <message>
             <source>Configuration error</source>
@@ -143,6 +143,10 @@
         <message>
             <source>Server has been successfully deleted.</source>
             <translation>Сервер былуспешно удален.</translation>
+        </message>
+        <message>
+            <source>Language</source>
+            <translation>Язык</translation>
         </message>
     </context>
 </TS>
